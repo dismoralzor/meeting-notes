@@ -93,6 +93,23 @@ func (r *Repository) Meeting(ctx context.Context, userID string, id int64) (mode
 	return m, nil
 }
 
+// MeetingByID возвращает встречу без фильтра по пользователю - для
+// внутреннего использования (воркер обрабатывает задачи любых пользователей).
+func (r *Repository) MeetingByID(ctx context.Context, id int64) (model.Meeting, error) {
+	var m model.Meeting
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, user_id, title, file_path, created_at
+		 FROM meetings WHERE id = $1`, id).
+		Scan(&m.ID, &m.UserID, &m.Title, &m.FilePath, &m.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Meeting{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Meeting{}, fmt.Errorf("select meeting: %w", err)
+	}
+	return m, nil
+}
+
 // TaskByMeeting возвращает задачу обработки встречи.
 func (r *Repository) TaskByMeeting(ctx context.Context, meetingID int64) (model.Task, error) {
 	var t model.Task
