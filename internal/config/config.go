@@ -13,6 +13,9 @@ import (
 type Config struct {
 	DSN      string
 	LogLevel string
+	// UserID - пользователь CLI-сессии: регистрация происходит автоматически
+	// при первом обращении. Нужен для разграничения данных между пользователями.
+	UserID string
 	// Workers - лимит одновременно обрабатываемых файлов (размер воркер-пула).
 	Workers int
 	// Провайдеры внешних клиентов: "mock" - тестовая реализация без вызова
@@ -29,11 +32,12 @@ type Config struct {
 // дефолты -> JSON-файл (путь из -c/-config или CONFIG) -> флаги (только
 // реально переданные) -> переменные окружения (только реально заданные).
 // lookupEnv вынесен в параметр ради тестов, в проде это os.LookupEnv.
-func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) {
+func Load(args []string, lookupEnv func(string) (string, bool)) (Config, []string, error) {
 	fs := flag.NewFlagSet("app", flag.ContinueOnError)
 	dsn := fs.String("d", "postgres://postgres:postgres@localhost:5432/meeting_notes?sslmode=disable", "строка подключения к PostgreSQL (DSN)")
 	level := fs.String("l", "info", "уровень логирования")
 	workers := fs.Int("w", 4, "лимит одновременно обрабатываемых файлов")
+	userID := fs.String("u", "default-user", "идентификатор пользователя CLI-сессии")
 	speechProvider := fs.String("speech-provider", "mock", "провайдер speech-клиента")
 	llmProvider := fs.String("llm-provider", "mock", "провайдер LLM-клиента")
 	speechTimeout := fs.Int("speech-timeout", 30, "таймаут операции speech-клиента, сек")
@@ -42,7 +46,7 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 	cfgPath := fs.String("c", "", "путь к JSON-файлу конфигурации")
 	fs.StringVar(cfgPath, "config", "", "путь к JSON-файлу конфигурации")
 	if err := fs.Parse(args); err != nil {
-		return Config{}, err
+		return Config{}, nil, err
 	}
 
 	// Слой дефолтов.
@@ -50,6 +54,7 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 		DSN:            *dsn,
 		LogLevel:       *level,
 		Workers:        *workers,
+		UserID:         *userID,
 		SpeechProvider: *speechProvider,
 		LLMProvider:    *llmProvider,
 		SpeechTimeout:  time.Duration(*speechTimeout) * time.Second,
@@ -66,7 +71,7 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 	if path != "" {
 		var fc fileConfig
 		if err := loadJSON(path, &fc); err != nil {
-			return Config{}, err
+			return Config{}, nil, err
 		}
 		if fc.DSN != nil {
 			cfg.DSN = *fc.DSN
@@ -76,6 +81,9 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 		}
 		if fc.Workers != nil {
 			cfg.Workers = *fc.Workers
+		}
+		if fc.UserID != nil {
+			cfg.UserID = *fc.UserID
 		}
 		if fc.SpeechProvider != nil {
 			cfg.SpeechProvider = *fc.SpeechProvider
@@ -104,6 +112,9 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 	if visited["w"] {
 		cfg.Workers = *workers
 	}
+	if visited["u"] {
+		cfg.UserID = *userID
+	}
 	if visited["speech-provider"] {
 		cfg.SpeechProvider = *speechProvider
 	}
@@ -123,6 +134,9 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 	}
 	if v, ok := lookupEnv("LOG_LEVEL"); ok && v != "" {
 		cfg.LogLevel = v
+	}
+	if v, ok := lookupEnv("USER_ID"); ok && v != "" {
+		cfg.UserID = v
 	}
 	if raw, ok := lookupEnv("WORKERS"); ok && raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -146,7 +160,7 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Config, error) 
 		cfg.Workers = 1
 	}
 
-	return cfg, nil
+	return cfg, fs.Args(), nil
 }
 
 // envSeconds возвращает интервал из переменной окружения (число секунд

@@ -26,7 +26,7 @@ func envFrom(m map[string]string) func(string) (string, bool) {
 }
 
 func TestLoad_Defaults(t *testing.T) {
-	cfg, err := Load(nil, envFrom(nil))
+	cfg, _, err := Load(nil, envFrom(nil))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestLoad_Priority(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeConfig(t, fileJSON)
-			cfg, err := Load(tt.args(path), envFrom(tt.env))
+			cfg, _, err := Load(tt.args(path), envFrom(tt.env))
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -85,7 +85,7 @@ func TestLoad_ConfigPathSources(t *testing.T) {
 
 	t.Run("через -c", func(t *testing.T) {
 		path := writeConfig(t, fileJSON)
-		cfg, err := Load([]string{"-c", path}, envFrom(nil))
+		cfg, _, err := Load([]string{"-c", path}, envFrom(nil))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -96,7 +96,7 @@ func TestLoad_ConfigPathSources(t *testing.T) {
 
 	t.Run("через -config", func(t *testing.T) {
 		path := writeConfig(t, fileJSON)
-		cfg, err := Load([]string{"-config", path}, envFrom(nil))
+		cfg, _, err := Load([]string{"-config", path}, envFrom(nil))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -107,7 +107,7 @@ func TestLoad_ConfigPathSources(t *testing.T) {
 
 	t.Run("через env CONFIG", func(t *testing.T) {
 		path := writeConfig(t, fileJSON)
-		cfg, err := Load(nil, envFrom(map[string]string{"CONFIG": path}))
+		cfg, _, err := Load(nil, envFrom(map[string]string{"CONFIG": path}))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -119,35 +119,35 @@ func TestLoad_ConfigPathSources(t *testing.T) {
 
 func TestLoad_Errors(t *testing.T) {
 	t.Run("несуществующий файл", func(t *testing.T) {
-		if _, err := Load([]string{"-c", filepath.Join(t.TempDir(), "nope.json")}, envFrom(nil)); err == nil {
+		if _, _, err := Load([]string{"-c", filepath.Join(t.TempDir(), "nope.json")}, envFrom(nil)); err == nil {
 			t.Fatal("ожидалась ошибка")
 		}
 	})
 
 	t.Run("битый json", func(t *testing.T) {
 		path := writeConfig(t, `{invalid}`)
-		if _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
+		if _, _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
 			t.Fatal("ожидалась ошибка")
 		}
 	})
 
 	t.Run("неверная длительность", func(t *testing.T) {
 		path := writeConfig(t, `{"speech_timeout": "abc"}`)
-		if _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
+		if _, _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
 			t.Fatal("ожидалась ошибка")
 		}
 	})
 
 	t.Run("отрицательная длительность", func(t *testing.T) {
 		path := writeConfig(t, `{"speech_timeout": "-1s"}`)
-		if _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
+		if _, _, err := Load([]string{"-c", path}, envFrom(nil)); err == nil {
 			t.Fatal("ожидалась ошибка")
 		}
 	})
 
 	t.Run("неизвестный ключ - не ошибка", func(t *testing.T) {
 		path := writeConfig(t, `{"unknown": true, "workers": 8}`)
-		cfg, err := Load([]string{"-c", path}, envFrom(nil))
+		cfg, _, err := Load([]string{"-c", path}, envFrom(nil))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -162,7 +162,7 @@ func TestLoad_Errors(t *testing.T) {
 func TestLoad_WorkersClamped(t *testing.T) {
 	path := writeConfig(t, `{"workers": 0}`)
 
-	cfg, err := Load([]string{"-c", path}, envFrom(nil))
+	cfg, _, err := Load([]string{"-c", path}, envFrom(nil))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 type fileConfig struct {
 	DSN            *string   `json:"database_dsn"`
 	LogLevel       *string   `json:"log_level"`
+	UserID         *string   `json:"user_id"`
 	Workers        *int      `json:"workers"`
 	SpeechProvider *string   `json:"speech_provider"`
 	LLMProvider    *string   `json:"llm_provider"`
