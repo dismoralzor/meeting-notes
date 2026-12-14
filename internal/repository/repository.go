@@ -370,15 +370,19 @@ func snippet(transcription, summary, keyword string) string {
 	if idx < 0 {
 		return ""
 	}
-	start := idx - width/2
+	// Режем по рунам, а не по байтам: иначе многобайтовые символы
+	// на краях фрагмента превращаются в битый текст.
+	runes := []rune(text)
+	match := len([]rune(text[:idx]))
+	start := match - width/2
 	if start < 0 {
 		start = 0
 	}
-	end := idx + len(keyword) + width/2
-	if end > len(text) {
-		end = len(text)
+	end := match + len([]rune(keyword)) + width/2
+	if end > len(runes) {
+		end = len(runes)
 	}
-	return text[start:end]
+	return string(runes[start:end])
 }
 
 func indexFold(s, sub string) int {

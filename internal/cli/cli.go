@@ -249,8 +249,8 @@ func (a *App) execute(ctx context.Context, line string) error {
 // printListItem - строка выдачи list/find: id, дата, статус, выжимка.
 func (a *App) printListItem(item model.MeetingListItem) {
 	summary := item.Summary
-	if len(summary) > 80 {
-		summary = summary[:80] + "..."
+	if r := []rune(summary); len(r) > 80 {
+		summary = string(r[:80]) + "..."
 	}
 	fmt.Fprintf(a.out, "id=%d %s статус=%s %s %s\n",
 		item.Meeting.ID, fmtTime(item.Meeting.CreatedAt), item.Status, item.Meeting.Title, summary)
