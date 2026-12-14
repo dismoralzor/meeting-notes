@@ -76,7 +76,7 @@ func run() error {
 	}
 
 	repo := repository.New(db)
-	svc := service.New(repo, llmClient)
+	svc := service.New(repo, llmClient, service.WithLogger(zlog))
 	pool := worker.New(repo, speechClient, llmClient, zlog, cfg.Workers, cfg.SpeechTimeout, cfg.LLMTimeout)
 
 	// Корневой контекст приложения: SIGINT/SIGTERM отменяют его - это сигнал

@@ -14,6 +14,7 @@ import (
 	"github.com/dismoralzor/meeting-notes/internal/llm"
 	"github.com/dismoralzor/meeting-notes/internal/model"
 	"github.com/dismoralzor/meeting-notes/internal/repository"
+	"go.uber.org/zap"
 )
 
 // Пользовательские ошибки сценариев. Неожиданные (БД, внешние клиенты)
@@ -56,11 +57,26 @@ type Store interface {
 type Service struct {
 	store Store
 	llm   llm.Client
+	log   *zap.Logger
+}
+
+// Option - необязательная настройка Service.
+type Option func(*Service)
+
+// WithLogger включает структурированное логирование ключевых событий
+// (регистрация, загрузка файла, создание задачи, удаление). По умолчанию
+// логирование отключено - удобно для тестов.
+func WithLogger(log *zap.Logger) Option {
+	return func(s *Service) { s.log = log }
 }
 
 // New собирает сервис на заданном хранилище и LLM-клиенте.
-func New(store Store, llmClient llm.Client) *Service {
-	return &Service{store: store, llm: llmClient}
+func New(store Store, llmClient llm.Client, opts ...Option) *Service {
+	s := &Service{store: store, llm: llmClient, log: zap.NewNop()}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Register регистрирует пользователя (идемпотентно - повторный вызов не
@@ -69,7 +85,12 @@ func (s *Service) Register(ctx context.Context, userID string) error {
 	if strings.TrimSpace(userID) == "" {
 		return errors.New("пустой идентификатор пользователя")
 	}
-	return s.store.EnsureUser(ctx, userID)
+	if err := s.store.EnsureUser(ctx, userID); err != nil {
+		s.log.Error("register user", zap.String("user_id", userID), zap.Error(err))
+		return err
+	}
+	s.log.Info("user registered", zap.String("user_id", userID))
+	return nil
 }
 
 // Load - команда load <path>: проверяет файл, создаёт встречу и задачу
@@ -96,8 +117,11 @@ func (s *Service) Load(ctx context.Context, userID, path string) (model.Meeting,
 	title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	meeting, _, err := s.store.CreateMeetingWithTask(ctx, userID, title, path)
 	if err != nil {
+		s.log.Error("create meeting with task", zap.String("user_id", userID), zap.Error(err))
 		return model.Meeting{}, err
 	}
+	s.log.Info("file loaded, task queued",
+		zap.String("user_id", userID), zap.Int64("meeting_id", meeting.ID), zap.String("title", title))
 	return meeting, nil
 }
 
@@ -212,11 +236,16 @@ func (s *Service) Retry(ctx context.Context, userID string, id int64) error {
 		}
 		return err
 	}
+	s.log.Info("task retried", zap.String("user_id", userID), zap.Int64("meeting_id", id))
 	return nil
 }
 
 // Delete - команда delete <id>: удаление встречи со всеми связанными
 // данными (каскад в БД: задача, транскрипция, выжимка, история чата).
 func (s *Service) Delete(ctx context.Context, userID string, id int64) error {
-	return s.store.DeleteMeeting(ctx, userID, id)
+	if err := s.store.DeleteMeeting(ctx, userID, id); err != nil {
+		return err
+	}
+	s.log.Info("meeting deleted", zap.String("user_id", userID), zap.Int64("meeting_id", id))
+	return nil
 }
