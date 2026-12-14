@@ -151,6 +151,124 @@ func (r *Repository) TasksInStatus(ctx context.Context, status string) ([]model.
 	return out, nil
 }
 
+// PendingTasks возвращает новые задачи (created) для очереди воркера.
+// Промежуточные статусы сюда не входят: transcribed/summarized - это либо
+// задача, которую прямо сейчас добирает воркер, либо след аварии - такие
+// задачи разово подбираются при старте через InterruptedTasks.
+func (r *Repository) PendingTasks(ctx context.Context) ([]model.Task, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, meeting_id, status, error, created_at, updated_at
+		 FROM tasks WHERE status = $1 ORDER BY id`,
+		model.StatusCreated)
+	if err != nil {
+		return nil, fmt.Errorf("select pending tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var out []model.Task
+	for rows.Next() {
+		var t model.Task
+		if err := rows.Scan(&t.ID, &t.MeetingID, &t.Status, &t.Error, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan task: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
+	return out, nil
+}
+
+// ClaimTask атомарно переводит задачу в processing и возвращает статус, в
+// котором она была до захвата (по нему воркер понимает, с какой стадии
+// продолжать). Единственная успешная попытка захвата решается в БД: второй
+// процесс, пришедший с тем же meeting_id, под блокировкой строки перечитает
+// условие и получит 0 строк - ErrNotFound.
+func (r *Repository) ClaimTask(ctx context.Context, meetingID int64) (string, error) {
+	var prev string
+	err := r.db.QueryRowContext(ctx,
+		`WITH old AS (
+		     SELECT status FROM tasks WHERE meeting_id = $1
+		 )
+		 UPDATE tasks t SET status = $2, updated_at = now()
+		 FROM old
+		 WHERE t.meeting_id = $1 AND t.status IN ($3, $4, $5)
+		 RETURNING old.status`,
+		meetingID, model.StatusProcessing,
+		model.StatusCreated, model.StatusTranscribed, model.StatusSummarized).
+		Scan(&prev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("claim task: %w", err)
+	}
+	return prev, nil
+}
+
+// RecoverOrphanedTasks возвращает в created задачи, застрявшие в processing
+// после аварийной остановки процесса-владельца. Вызывается один раз при
+// старте пула. Рассчитано на один экземпляр приложения: при нескольких
+// одновременных процессах понадобился бы таймаут владения (stale timeout),
+// чтобы не отбирать задачи у живого соседа.
+func (r *Repository) RecoverOrphanedTasks(ctx context.Context) (int, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE tasks SET status = $2, updated_at = now() WHERE status = $1`,
+		model.StatusProcessing, model.StatusCreated)
+	if err != nil {
+		return 0, fmt.Errorf("recover orphaned tasks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// InterruptedTasks возвращает задачи, на которых прошлый процесс остановился
+// между стадиями (transcribed, summarized): сохранённые результаты уже в БД,
+// воркер продолжает такую задачу с места остановки. Вызывается разово при
+// старте пула: в обычной работе эти статусы проходные, и постоянный выбор
+// по ним приводил бы к повторному захвату задачи, которую обрабатывает
+// другой воркер.
+func (r *Repository) InterruptedTasks(ctx context.Context) ([]model.Task, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, meeting_id, status, error, created_at, updated_at
+		 FROM tasks WHERE status IN ($1, $2) ORDER BY id`,
+		model.StatusTranscribed, model.StatusSummarized)
+	if err != nil {
+		return nil, fmt.Errorf("select interrupted tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var out []model.Task
+	for rows.Next() {
+		var t model.Task
+		if err := rows.Scan(&t.ID, &t.MeetingID, &t.Status, &t.Error, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan task: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
+	return out, nil
+}
+
+// TranscriptionByMeeting возвращает транскрипцию без фильтра по пользователю:
+// воркер продолжает обработку со стадии transcribed и читает уже сохранённый
+// текст вместо повторного вызова speech-клиента.
+func (r *Repository) TranscriptionByMeeting(ctx context.Context, meetingID int64) (model.Transcription, error) {
+	var tr model.Transcription
+	err := r.db.QueryRowContext(ctx,
+		`SELECT meeting_id, text, created_at FROM transcriptions WHERE meeting_id = $1`, meetingID).
+		Scan(&tr.MeetingID, &tr.Text, &tr.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Transcription{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Transcription{}, fmt.Errorf("select transcription: %w", err)
+	}
+	return tr, nil
+}
+
 // SetTaskStatus переводит задачу встречи в новый статус (updated_at обновляется).
 func (r *Repository) SetTaskStatus(ctx context.Context, meetingID int64, status string) error {
 	res, err := r.db.ExecContext(ctx,

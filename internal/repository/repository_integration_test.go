@@ -4,37 +4,64 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/dismoralzor/meeting-notes/internal/model"
 )
 
-// testDSN - DSN тестовой PostgreSQL. Без переменной интеграционные тесты
-// пропускаются: локально они поднимаются вручную, в CI - через сервисный
-// контейнер.
+// testDB поднимает изолированную временную базу под каждый тест: создаёт её
+// на сервере из TEST_DATABASE_DSN и удаляет по завершении. Данные демо-базы
+// тесты не трогают никогда. Без переменной тесты пропускаются: локально они
+// поднимаются вручную, в CI - через сервисный контейнер.
 func testDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_DSN")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_DSN не задан - пропуск интеграционного теста")
 	}
+	return newTempDB(t, dsn)
+}
 
-	db, err := sql.Open("pgx", dsn)
+// newTempDB создаёт временную базу с уникальным именем и накатывает миграции.
+// DSN указывает на служебную базу (например, postgres) того же сервера.
+func newTempDB(t *testing.T, dsn string) *sql.DB {
+	t.Helper()
+
+	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatalf("open admin db: %v", err)
+	}
+	t.Cleanup(func() { admin.Close() })
+
+	name := fmt.Sprintf("meeting_notes_test_%d", time.Now().UnixNano())
+	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatalf("create temp db: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop temp db: %v", err)
+		}
+	})
+
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	u.Path = "/" + name
+	db, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatalf("open temp db: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
 
 	if err := RunMigrations(db); err != nil {
 		t.Fatalf("migrations: %v", err)
-	}
-
-	// Изоляция теста: чистим данные предыдущих прогонов.
-	if _, err := db.Exec("TRUNCATE chat_history, summaries, transcriptions, tasks, meetings, users CASCADE"); err != nil {
-		t.Fatalf("truncate: %v", err)
 	}
 	return db
 }
@@ -211,5 +238,44 @@ func TestRepository_TasksInStatus(t *testing.T) {
 	}
 	if len(tasks) != 1 || tasks[0].MeetingID != m2.ID {
 		t.Errorf("после завершения m1: %+v", tasks)
+	}
+}
+
+func TestRepository_ClaimTask(t *testing.T) {
+	repo := New(testDB(t))
+	ctx := context.Background()
+
+	if err := repo.EnsureUser(ctx, "u1"); err != nil {
+		t.Fatalf("EnsureUser: %v", err)
+	}
+	m, _, err := repo.CreateMeetingWithTask(ctx, "u1", "встреча", "a.mp3")
+	if err != nil {
+		t.Fatalf("CreateMeetingWithTask: %v", err)
+	}
+
+	// Первый захват из created.
+	prev, err := repo.ClaimTask(ctx, m.ID)
+	if err != nil {
+		t.Fatalf("ClaimTask: %v", err)
+	}
+	if prev != model.StatusCreated {
+		t.Errorf("prev = %q, want created", prev)
+	}
+
+	// Повторный захват из processing невозможен - второй процесс не заберёт задачу.
+	if _, err := repo.ClaimTask(ctx, m.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("повторный ClaimTask: err = %v, want ErrNotFound", err)
+	}
+
+	// Захват со промежуточной стадии сообщает, откуда продолжать конвейер.
+	if err := repo.SetTaskStatus(ctx, m.ID, model.StatusTranscribed); err != nil {
+		t.Fatalf("SetTaskStatus: %v", err)
+	}
+	prev, err = repo.ClaimTask(ctx, m.ID)
+	if err != nil {
+		t.Fatalf("ClaimTask transcribed: %v", err)
+	}
+	if prev != model.StatusTranscribed {
+		t.Errorf("prev = %q, want transcribed", prev)
 	}
 }

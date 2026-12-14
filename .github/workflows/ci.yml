@@ -44,4 +44,6 @@ jobs:
       - name: unit tests (with race detector)
         run: go test -race -count=1 ./...
         env:
-          TEST_DATABASE_DSN: postgres://postgres:postgres@localhost:5432/meeting_notes?sslmode=disable
+          # DSN на служебную базу: интеграционные тесты сами создают и
+          # удаляют временные базы, демо-базу не трогают.
+          TEST_DATABASE_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable

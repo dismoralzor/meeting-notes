@@ -93,6 +93,11 @@ internal/logger/     zap, структурированные JSON-логи
 
 ```bash
 go test ./...          # unit-тесты (интеграционные пропускаются без БД)
-TEST_DATABASE_DSN=postgres://postgres:postgres@localhost:5432/meeting_notes?sslmode=disable go test ./...
+TEST_DATABASE_DSN=postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable go test ./...
 go test -race ./...    # проверка конкурентного кода
 ```
+
+Интеграционные тесты изолированы от рабочих данных: на сервере из
+`TEST_DATABASE_DSN` они создают временную базу под каждый тест и удаляют её
+по завершении, поэтому DSN указывают на служебную базу (например, `postgres`),
+а не на базу приложения. Демо-данные тесты не изменяют.

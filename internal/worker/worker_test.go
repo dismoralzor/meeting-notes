@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/dismoralzor/meeting-notes/internal/model"
+	"github.com/dismoralzor/meeting-notes/internal/repository"
 )
 
 // fakeStore - подмена хранилища для тестов воркера; все операции под мьютексом,
@@ -33,22 +34,75 @@ func newFakeStore() *fakeStore {
 }
 
 func (f *fakeStore) addTask(m model.Meeting) {
+	f.addTaskWithStatus(m, model.StatusCreated)
+}
+
+func (f *fakeStore) addTaskWithStatus(m model.Meeting, status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.meetings[m.ID] = m
-	f.tasks[m.ID] = model.Task{MeetingID: m.ID, Status: model.StatusCreated}
+	f.tasks[m.ID] = model.Task{MeetingID: m.ID, Status: status}
 }
 
-func (f *fakeStore) TasksInStatus(_ context.Context, status string) ([]model.Task, error) {
+func (f *fakeStore) PendingTasks(_ context.Context) ([]model.Task, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []model.Task
 	for _, t := range f.tasks {
-		if t.Status == status {
+		if t.Status == model.StatusCreated {
 			out = append(out, t)
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeStore) InterruptedTasks(_ context.Context) ([]model.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []model.Task
+	for _, t := range f.tasks {
+		if t.Status == model.StatusTranscribed || t.Status == model.StatusSummarized {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ClaimTask(_ context.Context, meetingID int64) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[meetingID]
+	if !ok || (t.Status != model.StatusCreated && t.Status != model.StatusTranscribed && t.Status != model.StatusSummarized) {
+		return "", repository.ErrNotFound
+	}
+	prev := t.Status
+	t.Status = model.StatusProcessing
+	f.tasks[meetingID] = t
+	return prev, nil
+}
+
+func (f *fakeStore) RecoverOrphanedTasks(_ context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for id, t := range f.tasks {
+		if t.Status == model.StatusProcessing {
+			t.Status = model.StatusCreated
+			f.tasks[id] = t
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeStore) TranscriptionByMeeting(_ context.Context, meetingID int64) (model.Transcription, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	text, ok := f.texts[meetingID]
+	if !ok {
+		return model.Transcription{}, repository.ErrNotFound
+	}
+	return model.Transcription{MeetingID: meetingID, Text: text}, nil
 }
 
 func (f *fakeStore) MeetingByID(_ context.Context, id int64) (model.Meeting, error) {
@@ -113,12 +167,14 @@ func (f *fakeStore) task(meetingID int64) model.Task {
 type fakeSpeech struct {
 	delay time.Duration
 	err   error
-	// current/max - счётчики параллельных вызовов для теста лимита.
+	// calls - всего вызовов; current/max - параллельные для теста лимита.
+	calls   atomic.Int32
 	current atomic.Int32
 	max     atomic.Int32
 }
 
 func (f *fakeSpeech) Transcribe(ctx context.Context, _ string) (string, error) {
+	f.calls.Add(1)
 	cur := f.current.Add(1)
 	for {
 		old := f.max.Load()
@@ -142,21 +198,23 @@ func (f *fakeSpeech) Transcribe(ctx context.Context, _ string) (string, error) {
 	return "текст транскрипции", nil
 }
 
-// fakeLLM - подмена LLM-клиента.
+// fakeLLM - подмена LLM-клиента со счётчиком вызовов.
 type fakeLLM struct {
-	err error
+	err   error
+	calls atomic.Int32
 }
 
-func (f fakeLLM) Summarize(_ context.Context, _ string) (string, error) {
+func (f *fakeLLM) Summarize(_ context.Context, _ string) (string, error) {
+	f.calls.Add(1)
 	return "выжимка", f.err
 }
 
-func (f fakeLLM) Chat(_ context.Context, _, _ string) (string, error) {
+func (f *fakeLLM) Chat(_ context.Context, _, _ string) (string, error) {
 	return "ответ", f.err
 }
 
 func newTestPool(store *fakeStore, sp speechClient, workers int) *Pool {
-	return New(store, sp, fakeLLM{}, zap.NewNop(), workers, 30*time.Second, 30*time.Second)
+	return New(store, sp, &fakeLLM{}, zap.NewNop(), workers, 30*time.Second, 30*time.Second)
 }
 
 // speechClient - алиас интерфейса, чтобы сигнатура хелпера была короче.
@@ -272,7 +330,7 @@ func TestPool_NoDuplicateDispatch(t *testing.T) {
 	store.addTask(model.Meeting{ID: 1, UserID: "u1", FilePath: "a.mp3"})
 
 	sp := &fakeSpeech{delay: 200 * time.Millisecond}
-	pool := New(store, sp, fakeLLM{}, zap.NewNop(), 1, 30*time.Second, 30*time.Second)
+	pool := New(store, sp, &fakeLLM{}, zap.NewNop(), 1, 30*time.Second, 30*time.Second)
 	pool.pollInterval = 20 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -290,6 +348,61 @@ func TestPool_NoDuplicateDispatch(t *testing.T) {
 
 	if got := store.task(1).Status; got != model.StatusCompleted {
 		t.Errorf("Status = %q после тиков диспетчера, want completed", got)
+	}
+
+	cancel()
+	<-done
+}
+
+// Возобновление со стадии transcribed: транскрипция уже в хранилище, поэтому
+// speech-клиент не вызывается повторно - только выжимка и завершение.
+func TestPool_ResumeFromTranscribed(t *testing.T) {
+	store := newFakeStore()
+	store.addTaskWithStatus(model.Meeting{ID: 1, UserID: "u1", FilePath: "a.mp3"}, model.StatusTranscribed)
+	store.texts[1] = "готовая транскрипция"
+
+	// Если воркер всё же позовёт speech-клиента, задача упадёт - тест это увидит.
+	sp := &fakeSpeech{err: errors.New("speech-клиент не должен вызываться")}
+	pool := newTestPool(store, sp, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		pool.Run(ctx)
+		close(done)
+	}()
+
+	waitStatus(t, store, 1, model.StatusCompleted, 5*time.Second)
+
+	if got := sp.calls.Load(); got != 0 {
+		t.Errorf("speech-клиент вызван %d раз при resume со стадии transcribed, want 0", got)
+	}
+	if got := store.summaries[1]; got != "выжимка" {
+		t.Errorf("summary = %q, want выжимка", got)
+	}
+
+	cancel()
+	<-done
+}
+
+// Аварийная остановка оставила задачу в processing: при старте пул возвращает
+// её в очередь (recover) и дообрабатывает с самого начала.
+func TestPool_RecoversOrphanedOnStart(t *testing.T) {
+	store := newFakeStore()
+	store.addTaskWithStatus(model.Meeting{ID: 1, UserID: "u1", FilePath: "a.mp3"}, model.StatusProcessing)
+
+	sp := &fakeSpeech{}
+	pool := newTestPool(store, sp, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		pool.Run(ctx)
+		close(done)
+	}()
+
+	waitStatus(t, store, 1, model.StatusCompleted, 5*time.Second)
+
+	if got := sp.calls.Load(); got != 1 {
+		t.Errorf("speech-клиент вызван %d раз, want 1 (обработка начата заново)", got)
 	}
 
 	cancel()
