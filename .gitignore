@@ -1,0 +1,6 @@
+bin/
+*.exe
+*.test
+
+.claude/
+presentation_assets/

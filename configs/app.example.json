@@ -1,0 +1,10 @@
+{
+  "database_dsn": "postgres://postgres:postgres@localhost:5432/meeting_notes?sslmode=disable",
+  "log_level": "info",
+  "user_id": "default-user",
+  "workers": 4,
+  "speech_provider": "mock",
+  "llm_provider": "mock",
+  "speech_timeout": "30s",
+  "llm_timeout": "30s"
+}
