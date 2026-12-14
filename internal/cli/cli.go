@@ -181,6 +181,10 @@ func (a *App) execute(ctx context.Context, line string) error {
 			return err
 		}
 		fmt.Fprintln(a.out, tr.Text)
+		// Выжимка появляется позже транскрипции; показываем, когда готова.
+		if sm, err := a.svc.GetSummary(ctx, a.userID, id); err == nil {
+			fmt.Fprintf(a.out, "\nвыжимка:\n%s\n", sm.Text)
+		}
 
 	case "find":
 		items, err := a.svc.Find(ctx, a.userID, joined)

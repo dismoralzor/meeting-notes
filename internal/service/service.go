@@ -134,6 +134,22 @@ func (s *Service) Get(ctx context.Context, userID string, id int64) (model.Trans
 	return tr, nil
 }
 
+// GetSummary - выжимка своей встречи. Готова, когда обработка дошла до
+// статуса summarized; get показывает её после транскрипции, если есть.
+func (s *Service) GetSummary(ctx context.Context, userID string, id int64) (model.Summary, error) {
+	if _, err := s.store.Meeting(ctx, userID, id); err != nil {
+		return model.Summary{}, err
+	}
+	sm, err := s.store.Summary(ctx, userID, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return model.Summary{}, ErrNotReady
+	}
+	if err != nil {
+		return model.Summary{}, err
+	}
+	return sm, nil
+}
+
 // Find - команда find <keyword>: поиск по транскрипциям и выжимкам только
 // среди своих встреч (фильтр user_id - в запросе хранилища).
 func (s *Service) Find(ctx context.Context, userID, keyword string) ([]model.MeetingListItem, error) {

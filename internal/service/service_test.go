@@ -254,6 +254,31 @@ func TestGet_NotReadyAndForeign(t *testing.T) {
 	}
 }
 
+func TestGetSummary(t *testing.T) {
+	store := newFakeStore()
+	svc := New(store, fakeLLM{})
+	m, _, _ := store.CreateMeetingWithTask(context.Background(), "u1", "t", "f")
+
+	// Выжимки ещё нет - ErrNotReady.
+	if _, err := svc.GetSummary(context.Background(), "u1", m.ID); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("err = %v, want ErrNotReady", err)
+	}
+
+	// Чужая встреча - ErrNotFound.
+	if _, err := svc.GetSummary(context.Background(), "u2", m.ID); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+
+	store.summaries[m.ID] = model.Summary{MeetingID: m.ID, Text: "выжимка"}
+	sm, err := svc.GetSummary(context.Background(), "u1", m.ID)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if sm.Text != "выжимка" {
+		t.Errorf("Text = %q, want выжимка", sm.Text)
+	}
+}
+
 func TestFind_OnlyOwnMeetings(t *testing.T) {
 	store := newFakeStore()
 	svc := New(store, fakeLLM{})
